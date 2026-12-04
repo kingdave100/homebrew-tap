@@ -2,8 +2,8 @@ class EquilotlCli < Formula
   desc "Cross platform CLI app for installing Equicord"
   homepage "https://github.com/Equicord/Equilotl"
 
-  url "https://github.com/Equicord/Equilotl/releases/download/v2.4.1/EquilotlCli-universal"
-  sha256 "0768b848c1538717aa3303c414b4f8829b12d3b89fee4ab9a0037c91fe377cd4"
+  url "https://github.com/Equicord/Equilotl/releases/download/v2.4.2/EquilotlCli-universal"
+  sha256 "3c369370fce5d19bb63bffb304589b22839bfd9a135cdf27928b594ef2c42db9"
 
   livecheck do
     url :stable
