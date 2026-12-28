@@ -28,7 +28,8 @@ then
   exit 1
 fi
 
-run_livecheck() {
+run_livecheck()
+{
   local result stderr_file attempt
   stderr_file="$(mktemp)"
   for attempt in 1 2 3
@@ -63,7 +64,8 @@ then
   exit 0
 fi
 
-bump() {
+bump()
+{
   local type="$1" name="$2" version="$3"
   echo "Bumping ${type} ${name} to ${version}"
   if [[ "${type}" == "formula" && "${name}" == "equilotl-cli" ]]
