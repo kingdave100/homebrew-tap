@@ -24,7 +24,7 @@ class AutobumpTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         for file in ("Formula/equilotl-cli.rb", "Casks/discord+equicord.rb",
-                     ".github/scripts/bump-equilotl.py", updater.MANIFEST):
+                     "Casks/nuvio.rb", ".github/scripts/bump-equilotl.py", updater.MANIFEST):
             target = self.root / file
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / file, target)
@@ -42,10 +42,27 @@ class AutobumpTests(unittest.TestCase):
         block = updater.DISCORD_BLOCK.search(self.original_cask)
         self.discord, self.discord_sha = block[2], block[4]
         self.discord_url = "https://stable.dl2.discordapp.net/distro/app/stable/osx/universal/{}/Discord.dmg"
+        self.nuvio_cask = self.root / "Casks/nuvio.rb"
+        self.original_nuvio = self.nuvio_cask.read_text()
+        block = updater.NUVIO_BLOCK.search(self.original_nuvio)
+        self.nuvio, self.nuvio_shas = block[2], (block[4], block[6])
+        self.nuvio_assets = None
         self.downloads = []
         self.force = False
 
+    def nuvio_release(self):
+        assets = self.nuvio_assets
+        if assets is None:
+            assets = [
+                {"name": f"Nuvio-macOS-{arch}-{self.nuvio}.dmg",
+                 "digest": "sha256:" + digit * 64}
+                for arch, digit in (("arm64", "a"), ("x86_64", "b"))
+            ]
+        return {"tag_name": self.nuvio, "assets": assets}
+
     def curl(self, *args):
+        if args[-1].endswith("/NuvioDesktop/releases/latest"):
+            return json.dumps(self.nuvio_release())
         if args[-1].endswith("/releases/latest"):
             return json.dumps({"tag_name": "v" + self.equilotl})
         if "--head" in args:
@@ -70,6 +87,46 @@ class AutobumpTests(unittest.TestCase):
         self.assertEqual(self.downloads, [])
         self.assertEqual(self.formula.read_text(), self.original_formula)
         self.assertEqual(self.cask.read_text(), self.original_cask)
+        self.assertEqual(self.nuvio_cask.read_text(), self.original_nuvio)
+
+    def next_nuvio(self):
+        return self.bump_version(self.nuvio.partition("-")[0]) + "-beta"
+
+    def test_nuvio_update_changes_version_and_both_checksums(self):
+        old, self.nuvio = self.nuvio, self.next_nuvio()
+        self.execute()
+        expected = (self.original_nuvio.replace(f'"{old}"', f'"{self.nuvio}"')
+                    .replace(self.nuvio_shas[0], "a" * 64)
+                    .replace(self.nuvio_shas[1], "b" * 64))
+        self.assertEqual(self.nuvio_cask.read_text(), expected)
+        self.assertEqual(self.cask.read_text(), self.original_cask)
+        self.assertEqual(self.formula.read_text(), self.original_formula)
+        self.assertEqual(self.downloads, [])
+
+    def test_nuvio_missing_asset_or_digest_changes_nothing(self):
+        self.nuvio = self.next_nuvio()
+        self.discord = self.bump_version(self.discord)
+        arm = {"name": f"Nuvio-macOS-arm64-{self.nuvio}.dmg",
+               "digest": "sha256:" + "a" * 64}
+        intel = {"name": f"Nuvio-macOS-x86_64-{self.nuvio}.dmg", "digest": None}
+        for assets in ([], [arm], [arm, intel]):
+            with self.subTest(assets=assets):
+                self.nuvio_assets = assets
+                with self.assertRaises(ValueError):
+                    self.execute()
+                self.assertEqual(self.nuvio_cask.read_text(), self.original_nuvio)
+                self.assertEqual(self.cask.read_text(), self.original_cask)
+
+    def test_nuvio_versions_are_ordered_and_validated(self):
+        ordered = ["0.1.9-beta", "0.1.10-alpha", "0.1.10-beta", "0.1.10-rc",
+                   "0.1.10", "0.1.11-alpha"]
+        self.assertEqual(sorted(ordered, key=updater.nuvio_key), ordered)
+        for version in ("garbage", "v0.1.10", '0.1.10"', "0.0.1-beta"):
+            with self.subTest(version=version):
+                self.nuvio = version
+                with self.assertRaises(ValueError):
+                    self.execute()
+                self.assertEqual(self.nuvio_cask.read_text(), self.original_nuvio)
 
     def bump_version(self, version):
         major, minor, patch = updater.version_key(version)
@@ -107,7 +164,7 @@ class AutobumpTests(unittest.TestCase):
         self.assertEqual(self.cask.read_text(), self.original_cask)
         self.assertEqual(self.manifest.read_text(), self.original_manifest)
 
-    def test_force_refreshes_both_architectures_and_discord(self):
+    def test_force_refreshes_every_package(self):
         self.force = True
         assets = []
         def download(args, **kwargs):
@@ -115,11 +172,11 @@ class AutobumpTests(unittest.TestCase):
             Path(args[args.index("--output") + 1]).write_bytes(args[-1].encode())
         with patch.object(subprocess, "run", side_effect=download):
             self.execute()
-        self.assertEqual(len(assets), 2)
-        self.assertTrue(assets[0].endswith("EquilotlCli-arm64"))
-        self.assertTrue(assets[1].endswith("EquilotlCli-x64"))
+        self.assertEqual(len(assets), 1)
+        self.assertTrue(assets[0].endswith("EquilotlCli-universal"))
         self.assertEqual(len(self.downloads), 1)
         self.assertNotEqual(self.formula.read_text(), self.original_formula)
+        self.assertNotEqual(self.nuvio_cask.read_text(), self.original_nuvio)
 
     def test_failed_lookup_leaves_both_files_untouched(self):
         with patch.object(updater, "ROOT", self.root), \
@@ -129,7 +186,7 @@ class AutobumpTests(unittest.TestCase):
         self.assertEqual(self.formula.read_text(), self.original_formula)
         self.assertEqual(self.cask.read_text(), self.original_cask)
 
-    def test_equilotl_update_changes_both_urls_and_checksums(self):
+    def test_equilotl_update_changes_url_and_checksum(self):
         old, self.equilotl = self.equilotl, self.bump_version(self.equilotl)
         def download(args, **kwargs):
             Path(args[args.index("--output") + 1]).write_bytes(args[-1].encode())
@@ -137,10 +194,9 @@ class AutobumpTests(unittest.TestCase):
             self.execute()
         updated = self.formula.read_text()
         self.assertNotIn(f"/v{old}/", updated)
-        for arch in ("arm64", "x64"):
-            url = f"https://github.com/Equicord/Equilotl/releases/download/v{self.equilotl}/EquilotlCli-{arch}"
-            self.assertIn(url, updated)
-            self.assertIn(hashlib.sha256(url.encode()).hexdigest(), updated)
+        url = f"https://github.com/Equicord/Equilotl/releases/download/v{self.equilotl}/EquilotlCli-universal"
+        self.assertIn(url, updated)
+        self.assertIn(hashlib.sha256(url.encode()).hexdigest(), updated)
         self.assertEqual(self.cask.read_text(), self.original_cask)
 
     def test_failed_discord_download_preserves_cask(self):
@@ -150,12 +206,10 @@ class AutobumpTests(unittest.TestCase):
         self.assertEqual(self.cask.read_text(), self.original_cask)
         self.assertEqual(self.manifest.read_text(), self.original_manifest)
 
-    def test_failed_second_equilotl_download_preserves_formula(self):
+    def test_failed_equilotl_download_preserves_formula(self):
         bump = __import__("runpy").run_path(str(SCRIPTS / "bump-equilotl.py"))["bump"]
         def download(args, **kwargs):
-            if args[-1].endswith("-x64"):
-                raise subprocess.CalledProcessError(22, "curl")
-            Path(args[args.index("--output") + 1]).write_bytes(b"arm fixture")
+            raise subprocess.CalledProcessError(22, "curl")
         with patch.object(subprocess, "run", side_effect=download):
             with self.assertRaises(subprocess.CalledProcessError):
                 bump(self.bump_version(self.equilotl), self.formula)

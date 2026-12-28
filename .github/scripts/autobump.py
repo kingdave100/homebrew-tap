@@ -18,6 +18,10 @@ DISCORD_BLOCK = re.compile(
     r'(  on_monterey :or_newer do\n    version ")([^"\n]+)'
     r'("\n    sha256 ")([0-9a-f]{64})(")'
 )
+NUVIO_BLOCK = re.compile(
+    r'(  version ")([^"\n]+)("\n  sha256 arm:   ")([0-9a-f]{64})'
+    r'(",\n         intel: ")([0-9a-f]{64})(")'
+)
 
 
 def curl(*args):
@@ -38,8 +42,16 @@ def version_key(version):
     return tuple(map(int, version.split(".")))
 
 
-def should_update(current, latest, force):
-    old, new = version_key(current), version_key(latest)
+def nuvio_key(version):
+    # Upstream tags look like 0.1.45-beta; a stable release sorts last.
+    match = re.fullmatch(r"(\d+\.\d+\.\d+)(?:-(alpha|beta|rc))?", version)
+    if not match:
+        raise ValueError(f"Invalid Nuvio version: {version!r}")
+    return version_key(match[1]), ("alpha", "beta", "rc", None).index(match[2])
+
+
+def should_update(current, latest, force, key=version_key):
+    old, new = key(current), key(latest)
     if new < old:
         raise ValueError(f"Refusing downgrade from {current} to {latest}")
     return new > old or force
@@ -77,9 +89,35 @@ def bump_discord(version, cask):
     pinned.write_text(manifest + "\n")
 
 
+def nuvio_digests(release):
+    """Return the arm64 and x86_64 DMG checksums GitHub computed on upload."""
+    version = release["tag_name"]
+    digests = {a["name"]: a.get("digest") or "" for a in release["assets"]}
+    result = []
+    for arch in ("arm64", "x86_64"):
+        name = f"Nuvio-macOS-{arch}-{version}.dmg"
+        match = re.fullmatch(r"sha256:([0-9a-f]{64})", digests.get(name, ""))
+        if not match:
+            raise ValueError(f"No checksum for Nuvio asset {name}")
+        result.append(match[1])
+    return result
+
+
+def bump_nuvio(version, digests, cask):
+    nuvio_key(version)
+    arm, intel = digests
+    original = cask.read_text()
+    if len(NUVIO_BLOCK.findall(original)) != 1:
+        raise ValueError("Expected one Nuvio version/checksum block")
+    cask.write_text(NUVIO_BLOCK.sub(
+        lambda m: m[1] + version + m[3] + arm + m[5] + intel + m[7], original
+    ))
+
+
 def main():
     formula = ROOT / "Formula/equilotl-cli.rb"
     cask = ROOT / "Casks/discord+equicord.rb"
+    nuvio = ROOT / "Casks/nuvio.rb"
     equilotl_versions = re.findall(
         r'Equilotl/releases/download/v([^/]+)/EquilotlCli-universal',
         formula.read_text(),
@@ -89,6 +127,9 @@ def main():
     blocks = list(DISCORD_BLOCK.finditer(cask.read_text()))
     if len(blocks) != 1:
         raise ValueError("Expected one modern Discord version/checksum block")
+    nuvio_blocks = list(NUVIO_BLOCK.finditer(nuvio.read_text()))
+    if len(nuvio_blocks) != 1:
+        raise ValueError("Expected one Nuvio version/checksum block")
 
     headers = ["-H", "Accept: application/vnd.github+json"]
     if token := os.environ.get("GH_TOKEN"):
@@ -97,6 +138,11 @@ def main():
         *headers, "https://api.github.com/repos/Equicord/Equilotl/releases/latest"
     ))
     latest_equilotl = release["tag_name"].removeprefix("v")
+    nuvio_release = json.loads(curl(
+        *headers,
+        "https://api.github.com/repos/NuvioMedia/NuvioDesktop/releases/latest",
+    ))
+    latest_nuvio = nuvio_release["tag_name"]
     discord_url = curl(
         "--head", "--output", os.devnull, "--write-out", "%{url_effective}",
         "https://discord.com/api/download/stable?platform=osx",
@@ -113,9 +159,12 @@ def main():
         raise ValueError(f"Unrecognized Discord download URL: {discord_url!r}")
     latest_discord = match[1]
     force = os.environ.get("FORCE", "false").lower() == "true"
-    # Validate both lookups before downloading or modifying either package.
+    # Validate every lookup before downloading or modifying any package.
     update_equilotl = should_update(equilotl_versions[0], latest_equilotl, force)
     update_discord = should_update(blocks[0][2], latest_discord, force)
+    update_nuvio = should_update(nuvio_blocks[0][2], latest_nuvio, force, nuvio_key)
+    if update_nuvio:
+        digests = nuvio_digests(nuvio_release)
     if update_equilotl:
         print(f"Updating Equilotl to {latest_equilotl}", flush=True)
         runpy.run_path(str(ROOT / ".github/scripts/bump-equilotl.py"))["bump"](
@@ -124,8 +173,11 @@ def main():
     if update_discord:
         print(f"Updating Discord to {latest_discord}", flush=True)
         bump_discord(latest_discord, cask)
-    if not update_equilotl and not update_discord:
-        print("Both packages are current; skipping asset downloads.")
+    if update_nuvio:
+        print(f"Updating Nuvio to {latest_nuvio}", flush=True)
+        bump_nuvio(latest_nuvio, digests, nuvio)
+    if not (update_equilotl or update_discord or update_nuvio):
+        print("All packages are current; skipping asset downloads.")
 
 
 if __name__ == "__main__":

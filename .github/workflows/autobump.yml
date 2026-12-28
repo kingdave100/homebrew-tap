@@ -39,14 +39,14 @@ jobs:
         run: |
           set -euo pipefail
           manifest="Support/discord+equicord/pinned_update.json"
-          git add -- Formula/equilotl-cli.rb Casks/discord+equicord.rb "$manifest"
+          git add -- Formula/equilotl-cli.rb Casks/discord+equicord.rb Casks/nuvio.rb "$manifest"
           if git diff --cached --quiet; then
             echo "Nothing to bump."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for file in Formula/equilotl-cli.rb Casks/discord+equicord.rb; do
+          for file in Formula/equilotl-cli.rb Casks/discord+equicord.rb Casks/nuvio.rb; do
             files=("$file")
             if [[ "$file" == Casks/discord+equicord.rb ]]; then
               files+=("$manifest")
@@ -64,8 +64,11 @@ jobs:
                 version=$(awk '/on_monterey :or_newer do/ { modern = 1; next }
                   modern && $1 == "version" { gsub(/"/, "", $2); print $2; exit }' "$file")
                 ;;
+              nuvio)
+                version=$(sed -nE 's/^  version "([^"]+)"$/\1/p' "$file")
+                ;;
             esac
-            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc))?$ ]]; then
               echo "Could not determine version for $package: $version" >&2
               exit 1
             fi
